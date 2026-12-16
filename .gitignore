@@ -1,0 +1,19 @@
+# Build output
+.build/
+dist/
+
+# Downloaded by scripts/fetch-deps.sh
+vendor/
+models/
+
+# macOS / editors
+.DS_Store
+*.swp
+.swiftpm/
+xcuserdata/
+*.xcodeproj
+
+# Never commit personal data
+snippets.json
+*.wav
+.env
