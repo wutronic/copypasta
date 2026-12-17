@@ -2,7 +2,7 @@
 .build/
 dist/
 
-# Downloaded by scripts/fetch-deps.sh
+# Downloaded by scripts/fetch-deps.sh (models/ is legacy, the app downloads the model itself)
 vendor/
 models/
 

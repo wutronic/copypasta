@@ -10,6 +10,25 @@ struct CopyPastaApp: App {
     init() {
         // Self-test: CopyPasta --transcribe file.wav
         let args = CommandLine.arguments
+        // README screenshot with sample data: CopyPasta --screenshot out.png
+        if let i = args.firstIndex(of: "--screenshot"), i + 1 < args.count {
+            Screenshot.render(to: URL(fileURLWithPath: args[i + 1]))
+        }
+        // Headless model download (same code path as the popover button): CopyPasta --download-model
+        if args.contains("--download-model") {
+            var last = -1
+            let d = ModelDownload(progress: { p in
+                let pct = Int(p * 100)
+                if pct / 10 != last / 10 { print("\(pct)%"); last = pct }
+            }, done: { result in
+                switch result {
+                case .success: print("Model installed at \(Transcriber.modelDir.path)"); exit(0)
+                case .failure(let e): print(e.localizedDescription); exit(1)
+                }
+            })
+            d.start()
+            RunLoop.main.run()
+        }
         if let i = args.firstIndex(of: "--transcribe"), i + 1 < args.count {
             let start = Date()
             guard let t = Transcriber() else { print("model not found at \(Transcriber.modelDir.path)"); exit(1) }
@@ -24,10 +43,16 @@ struct CopyPastaApp: App {
     }
 
     var body: some Scene {
-        MenuBarExtra("CopyPasta", systemImage: voice.phase == .idle ? "doc.on.clipboard" : "waveform") {
+        MenuBarExtra {
             ContentView()
                 .environmentObject(store)
                 .environmentObject(voice)
+        } label: {
+            if voice.phase == .idle {
+                Image(nsImage: MenuIcon.image)
+            } else {
+                Image(systemName: "waveform")
+            }
         }
         .menuBarExtraStyle(.window)
     }
@@ -39,6 +64,7 @@ struct ContentView: View {
     @EnvironmentObject var store: Store
     @State private var editing: Snippet?
     @State private var trusted = Accessibility.isTrusted
+    @State private var mic = Microphone.status
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
@@ -46,6 +72,10 @@ struct ContentView: View {
             if let snippet = editing {
                 SnippetEditor(snippet: snippet) { editing = nil }
             } else {
+                if !trusted || mic != .authorized {
+                    permissionSection
+                    Divider()
+                }
                 historySection
                 Divider()
                 snippetSection
@@ -57,9 +87,36 @@ struct ContentView: View {
         }
         .padding(12)
         .frame(width: 320)
-        .onAppear { trusted = Accessibility.isTrusted }
+        .onAppear { refreshPermissions() }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
-            trusted = Accessibility.isTrusted
+            refreshPermissions()
+        }
+    }
+
+    private func refreshPermissions() {
+        if Store.demo { trusted = true; mic = .authorized; return }
+        trusted = Accessibility.isTrusted
+        mic = Microphone.status
+    }
+
+    /// Permissions are asked for here, inside the popover, never by a pop-up out of nowhere.
+    private var permissionSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SectionTitle("Permissions")
+            if !trusted {
+                PermissionRow(icon: "keyboard", title: "Accessibility",
+                              detail: "Lets shortcuts and voice paste for you. Turn on CopyPasta in the list (use + if it is not there).",
+                              button: "Open Settings") { Accessibility.openSettings() }
+            }
+            if mic == .notDetermined {
+                PermissionRow(icon: "mic", title: "Microphone",
+                              detail: "Needed for voice to text. macOS asks once to confirm.",
+                              button: "Allow") { Microphone.request { refreshPermissions() } }
+            } else if mic != .authorized {
+                PermissionRow(icon: "mic.slash", title: "Microphone",
+                              detail: "Turned off for CopyPasta. Turn it back on in System Settings.",
+                              button: "Open Settings") { Microphone.openSettings() }
+            }
         }
     }
 
@@ -108,15 +165,6 @@ struct ContentView: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if !trusted {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    Text("Shortcuts & voice need Accessibility access to paste.")
-                        .font(.caption)
-                    Spacer()
-                    Button("Grant") { Accessibility.prompt() }.controlSize(.small)
-                }
-            }
             HStack {
                 Toggle("Launch at login", isOn: $launchAtLogin)
                     .toggleStyle(.checkbox).font(.caption)
@@ -142,6 +190,8 @@ struct SnippetEditor: View {
     @State var snippet: Snippet
     var done: () -> Void
 
+    @State private var confirmingDelete = false
+
     private var isNew: Bool { !store.snippets.contains { $0.id == snippet.id } }
 
     var body: some View {
@@ -161,15 +211,25 @@ struct SnippetEditor: View {
                 ShortcutRecorder(shortcut: $snippet.shortcut, owner: snippet.id)
             }
 
-            HStack {
-                if !isNew {
+            if confirmingDelete {
+                HStack {
+                    Text("Delete this snippet?").font(.caption)
+                    Spacer()
+                    Button("Keep") { confirmingDelete = false }
+                        .keyboardShortcut(.cancelAction)
                     Button("Delete", role: .destructive) { store.delete(snippet); finish() }
                 }
-                Spacer()
-                Button("Cancel") { finish() }
-                Button("Save") { store.upsert(snippet); finish() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(snippet.text.isEmpty)
+            } else {
+                HStack {
+                    if !isNew {
+                        Button("Delete", role: .destructive) { confirmingDelete = true }
+                    }
+                    Spacer()
+                    Button("Cancel") { finish() }
+                    Button("Save") { store.upsert(snippet); finish() }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(snippet.text.isEmpty)
+                }
             }
         }
     }
@@ -184,6 +244,29 @@ struct SectionTitle: View {
     init(_ text: String) { self.text = text }
     var body: some View {
         Text(text.uppercased()).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+    }
+}
+
+struct PermissionRow: View {
+    let icon: String
+    let title: String
+    let detail: String
+    let button: String
+    let action: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: icon).foregroundStyle(.orange).frame(width: 16)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.caption.weight(.semibold))
+                Text(detail).font(.caption2).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Button(button, action: action).controlSize(.small)
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.12)))
     }
 }
 

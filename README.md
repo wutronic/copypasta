@@ -6,7 +6,9 @@ A small macOS menu bar app that does three things:
 - **Snippets** – text you paste often, each with its own global shortcut.
 - **Voice to text** – hold a key, talk, release. Your words are typed where the cursor is. Runs fully on your Mac with the Canary 180M Flash speech model.
 
-No account, no network calls, no telemetry.
+<img src="docs/screenshot.png" alt="The CopyPasta menu bar popover: recent copies, snippets with shortcuts, and voice to text" width="320">
+
+No account, no telemetry. The only network connection is the one-time model download you start from the popover.
 
 ## Requirements
 
@@ -31,7 +33,7 @@ cd copypasta
 
 `install.sh` takes about 2 minutes. It:
 
-1. Downloads the speech runtime (9 MB) and model (154 MB) from the official [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) releases, and checks each against a pinned SHA-256 checksum.
+1. Downloads the speech runtime (9 MB) from the official [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) releases and checks it against a pinned SHA-256 checksum.
 2. Builds the app from the source in this repo.
 3. Copies `CopyPasta.app` to `/Applications` and launches it.
 
@@ -40,9 +42,10 @@ Want to build without installing? Run `./install.sh --build-only`. The app lands
 ## First run
 
 1. Click the **clipboard icon** in the menu bar.
-2. Click **Grant** in the popover, then switch on **CopyPasta** in System Settings → Privacy & Security → Accessibility. This lets the app paste for you and find your text cursor.
-3. Hold **⌥ Space** once. macOS asks for **Microphone** access. Allow it.
-4. Tick **Launch at login** if you want it always running.
+2. The popover shows a **Permissions** card until everything is allowed. Click **Open Settings** next to Accessibility and switch on **CopyPasta** (use **+** to add `/Applications/CopyPasta.app` if it is not listed). This lets the app paste for you and find your text cursor.
+3. Click **Allow** next to Microphone. macOS shows its own one-time confirmation; no other dialogs appear. The card disappears once both are on.
+4. Under **Voice to text**, click **Download 154 MB**. A progress bar shows inline; it takes under a minute on a fast connection. The model comes from the official sherpa-onnx release and is checked against a pinned SHA-256 checksum before it is unpacked. When it says **Ready**, voice works.
+5. Tick **Launch at login** if you want it always running.
 
 ## Use
 
@@ -77,7 +80,7 @@ Notes:
 
 - Skips anything a password manager marks as concealed or temporary (the [nspasteboard.org](http://nspasteboard.org) convention, used by 1Password and others).
 - Marks its own auto-paste clipboard writes as temporary, so other clipboard managers do not record your snippets or dictation.
-- Makes no network connections. Speech recognition runs locally.
+- Connects to the network only when you click **Download** for the speech model (GitHub, pinned release, SHA-256 checked). Speech recognition runs locally.
 - Only listens while you hold the talk key.
 
 **What you should know**
@@ -93,10 +96,13 @@ Notes:
 The toggle belongs to an older build. In System Settings → Accessibility, select CopyPasta, click **−**, then **+** and add `/Applications/CopyPasta.app` again.
 
 **Holding the talk key just beeps.**
-The model is still loading (wait 2 seconds after launch) or missing. The popover shows the state next to **Voice to text**. If it says missing, run `./install.sh` again.
+The model is still loading (wait 2 seconds after launch) or not downloaded. The popover shows the state next to **Voice to text**, with a **Download** button if the model is missing or damaged.
+
+**The model download fails.**
+The error shows in red under **Voice to text**; click **Try again**. A checksum error means the file was changed in transit and was thrown away. You can also download from Terminal: `/Applications/CopyPasta.app/Contents/MacOS/CopyPasta --download-model`.
 
 **Nothing is typed after I talk.**
-Check Accessibility (above). Without it the text is only placed on your clipboard. Also check System Settings → Privacy & Security → Microphone.
+Check Accessibility (above). Without it the text is only placed on your clipboard. Also check the Permissions card in the popover.
 
 **A shortcut does nothing.**
 Another app or macOS already owns that key combination. Pick a different one.
@@ -146,14 +152,21 @@ The second command deletes your snippets and the speech model.
 | `Sources/CopyPasta/Store.swift` | Clipboard history, snippets, shortcuts, paste |
 | `Sources/CopyPasta/Voice.swift` | Recording, hold-to-talk, waveform overlay |
 | `Sources/CopyPasta/Transcriber.swift` | Speech model wrapper |
+| `Sources/CopyPasta/ModelDownload.swift` | In-app model download, checksum check, unpack |
 | `Sources/CopyPasta/App.swift`, `Settings.swift` | Menu bar popover UI |
-| `scripts/fetch-deps.sh` | Pinned, checksum-verified downloads |
+| `scripts/fetch-deps.sh` | Pinned, checksum-verified runtime download |
 | `build.sh` | Builds and signs `dist/CopyPasta.app` |
 
 Self-test the speech model with any audio file:
 
 ```bash
 dist/CopyPasta.app/Contents/MacOS/CopyPasta --transcribe some-audio.wav
+```
+
+Regenerate the README screenshot (sample data only, your snippets are not read):
+
+```bash
+dist/CopyPasta.app/Contents/MacOS/CopyPasta --screenshot docs/screenshot.png
 ```
 
 ## License

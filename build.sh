@@ -18,15 +18,6 @@ cp Resources/CopyPasta.icns "$APP/Contents/Resources/"
 # sherpa-onnx runtime
 cp vendor/lib/libsherpa-onnx-c-api.dylib vendor/lib/libonnxruntime.dylib "$APP/Contents/Frameworks/"
 
-# Canary 180M Flash model -> ~/Library/Application Support/CopyPasta/models (installed once)
-MODEL_DST="$HOME/Library/Application Support/CopyPasta/models/canary-180m-flash"
-MODEL_SRC=models/canary-180m-flash
-if [[ ! -f "$MODEL_DST/tokens.txt" && -d "$MODEL_SRC" ]]; then
-  mkdir -p "$MODEL_DST"
-  cp "$MODEL_SRC"/encoder.int8.onnx "$MODEL_SRC"/decoder.int8.onnx "$MODEL_SRC"/tokens.txt "$MODEL_DST/"
-  echo "Installed model to $MODEL_DST"
-fi
-
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

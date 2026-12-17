@@ -72,7 +72,19 @@ final class Store: ObservableObject {
         return dir.appendingPathComponent("snippets.json")
     }
 
+    /// `--screenshot` mode: sample data only. Never reads or writes the real snippets file.
+    static let demo = CommandLine.arguments.contains("--screenshot")
+
     private init() {
+        if Self.demo {
+            history = ["Meeting moved to 3:30, same room.", "Can you send the slides before Friday?", "git clone https://github.com/wutronic/copypasta.git"]
+            snippets = [
+                Snippet(name: "Email sign-off", text: "Thanks,\nAlex", shortcut: Shortcut(keyCode: 18, modifiers: NSEvent.ModifierFlags([.control, .option]).rawValue, key: "1")),
+                Snippet(name: "Office address", text: "1 Example Street", shortcut: Shortcut(keyCode: 19, modifiers: NSEvent.ModifierFlags([.control, .option]).rawValue, key: "2")),
+                Snippet(name: "Standup template", text: "Yesterday:\nToday:\nBlockers:", shortcut: nil),
+            ]
+            return
+        }
         load()
         registerHotKeys()
         timer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in self?.poll() }
@@ -135,7 +147,7 @@ final class Store: ObservableObject {
     func paste(_ text: String) {
         guard Accessibility.isTrusted else {
             write(text)   // fallback: at least it's on the clipboard
-            Accessibility.prompt()
+            Toast.show("Copied. To auto-paste, allow Accessibility in the CopyPasta menu.")
             return
         }
         let pb = NSPasteboard.general
@@ -194,13 +206,14 @@ final class Store: ObservableObject {
     }
 
     private func save() {
-        guard let data = try? JSONEncoder().encode(snippets) else { return }
+        guard !Self.demo, let data = try? JSONEncoder().encode(snippets) else { return }
         let url = fileURL
         guard (try? data.write(to: url, options: .atomic)) != nil else { return }
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
     func registerHotKeys() {
+        guard !Self.demo else { return }
         HotKeys.shared.register(snippets) { [weak self] snippet in
             self?.paste(snippet.text)
         }
@@ -212,9 +225,10 @@ final class Store: ObservableObject {
 enum Accessibility {
     static var isTrusted: Bool { AXIsProcessTrusted() }
 
-    static func prompt() {
-        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-        AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+    /// Opens the Accessibility list directly. The request itself is shown inside the popover,
+    /// so the system alert is never used.
+    static func openSettings() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
 }
 

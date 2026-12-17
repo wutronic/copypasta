@@ -1,9 +1,8 @@
 #!/bin/zsh
-# Downloads the two things CopyPasta does not keep in git:
-#   1. the sherpa-onnx runtime libraries  -> vendor/lib
-#   2. the Canary 180M Flash speech model -> models/canary-180m-flash
-# Every download is pinned to an exact release and checked against a SHA-256
-# checksum before it is unpacked. Nothing is executed from the downloads.
+# Downloads the sherpa-onnx runtime libraries (vendor/lib), which CopyPasta does not keep in git.
+# The download is pinned to an exact release and checked against a SHA-256 checksum
+# before it is unpacked. Nothing is executed from it.
+# The speech model is downloaded later, from inside the app (Sources/CopyPasta/ModelDownload.swift).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -19,9 +18,6 @@ case "$(uname -m)" in
     LIB_SHA=cd652ba19061af79af4c475681ae2a204e413f529d1e696c1d9517ac23214c07 ;;
   *) echo "Unsupported CPU: $(uname -m)" >&2; exit 1 ;;
 esac
-
-MODEL_NAME=sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr-int8
-MODEL_SHA=7a38ed8b13f014ad632b09ff8d22e0c6f1359dd046af9235d281dfae841b9ab9
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -49,16 +45,6 @@ else
   mkdir -p "$TMP/lib" vendor/lib
   tar -xjf "$TMP/lib.tar.bz2" -C "$TMP/lib"
   cp "$TMP/lib/$LIB_NAME/lib/libsherpa-onnx-c-api.dylib" "$TMP/lib/$LIB_NAME/lib/libonnxruntime.dylib" vendor/lib/
-fi
-
-if [[ -f models/canary-180m-flash/encoder.int8.onnx && -f models/canary-180m-flash/decoder.int8.onnx && -f models/canary-180m-flash/tokens.txt ]]; then
-  echo "Model already present (models/canary-180m-flash)"
-else
-  fetch "$BASE/asr-models/$MODEL_NAME.tar.bz2" "$MODEL_SHA" "$TMP/model.tar.bz2"
-  mkdir -p "$TMP/model" models/canary-180m-flash
-  tar -xjf "$TMP/model.tar.bz2" -C "$TMP/model"
-  cp "$TMP/model/$MODEL_NAME/encoder.int8.onnx" "$TMP/model/$MODEL_NAME/decoder.int8.onnx" \
-     "$TMP/model/$MODEL_NAME/tokens.txt" models/canary-180m-flash/
 fi
 
 echo "Dependencies ready."

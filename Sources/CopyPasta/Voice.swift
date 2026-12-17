@@ -8,11 +8,12 @@ final class Voice: ObservableObject {
     static let shared = Voice()
 
     enum Phase: Equatable { case idle, listening, transcribing }
-    enum ModelState: Equatable { case loading, ready, missing, failed }
+    enum ModelState: Equatable { case loading, ready, missing, failed, downloading(Double) }
 
     @Published var phase: Phase = .idle
     @Published var levels: [CGFloat] = Array(repeating: 0, count: 18)
     @Published var model: ModelState = .loading
+    @Published var downloadError: String?
 
     @Published var shortcut: Shortcut? {
         didSet { save(); registerHotKey() }
@@ -32,6 +33,7 @@ final class Voice: ObservableObject {
     private var samples: [Float] = []
     private let lock = NSLock()
     private let overlay = Overlay()
+    private var download: ModelDownload?
 
     private init() {
         let d = UserDefaults.standard
@@ -54,7 +56,33 @@ final class Voice: ObservableObject {
                                           up: { [weak self] in self?.stop() })
     }
 
+    // MARK: Model download (from the popover)
+
+    func downloadModel() {
+        guard download == nil, phase == .idle else { return }
+        downloadError = nil
+        transcriber = nil
+        model = .downloading(0)
+        let d = ModelDownload(progress: { [weak self] p in
+            if case .downloading = self?.model { self?.model = .downloading(p) }
+        }, done: { [weak self] result in
+            guard let self else { return }
+            self.download = nil
+            if case .failure(let error) = result { self.downloadError = error.localizedDescription }
+            self.loadModel()
+        })
+        download = d
+        d.start()
+    }
+
+    func cancelDownload() {
+        download?.cancel()
+        download = nil
+        loadModel()
+    }
+
     private func loadModel() {
+        if download != nil { return }   // reloaded when the download finishes
         model = .loading
         let lang = language
         queue.async { [weak self] in
@@ -72,13 +100,9 @@ final class Voice: ObservableObject {
     private func start() {
         guard phase == .idle, model == .ready else { NSSound.beep(); return }
 
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized: break
-        case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .audio) { _ in }
-            return
-        default:
-            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
+        // Permission is granted from the popover; a key press never opens a dialog or Settings.
+        guard Microphone.status == .authorized else {
+            Toast.show("Voice needs the microphone. Allow it in the CopyPasta menu.")
             return
         }
 
@@ -140,6 +164,59 @@ final class Voice: ObservableObject {
                 Store.shared.paste(text)
             }
         }
+    }
+}
+
+// MARK: - Microphone permission
+
+enum Microphone {
+    static var status: AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .audio) }
+
+    /// macOS requires its own one-time confirmation; it is only ever triggered by the popover button.
+    static func request(_ done: @escaping () -> Void) {
+        AVCaptureDevice.requestAccess(for: .audio) { _ in DispatchQueue.main.async(execute: done) }
+    }
+
+    static func openSettings() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
+    }
+}
+
+// MARK: - Short message next to the text cursor (never takes focus)
+
+enum Toast {
+    private static var panel: NSPanel?
+    private static var token = 0
+
+    static func show(_ message: String) {
+        let view = NSHostingView(rootView: ToastView(message: message))
+        let size = view.fittingSize
+        let panel = self.panel ?? Overlay.makePanel(size: size)
+        self.panel = panel
+        panel.contentView = view
+        panel.setFrame(NSRect(origin: Overlay.origin(for: size, near: Caret.location()), size: size), display: true)
+        panel.alphaValue = 1
+        panel.orderFrontRegardless()
+        token += 1
+        let mine = token
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+            guard mine == token else { return }   // a newer message replaced this one
+            panel.orderOut(nil)
+        }
+    }
+}
+
+struct ToastView: View {
+    let message: String
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            Text(message).font(.caption).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .frame(width: 260, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(.ultraThickMaterial))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.orange.opacity(0.4), lineWidth: 1))
     }
 }
 
@@ -205,18 +282,15 @@ final class Overlay {
     private let size = NSSize(width: 132, height: 34)
 
     func show(near caret: NSRect) {
-        let panel = self.panel ?? makePanel()
+        let panel = self.panel ?? {
+            let p = Self.makePanel(size: size)
+            p.contentView = NSHostingView(rootView: WaveformView().environmentObject(Voice.shared))
+            return p
+        }()
         self.panel = panel
 
-        var origin = NSPoint(x: caret.maxX + 10, y: caret.midY - size.height / 2)
-        if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: caret.midX, y: caret.midY)) }) ?? NSScreen.main {
-            let f = screen.visibleFrame
-            if origin.x + size.width > f.maxX { origin.x = caret.minX - size.width - 10 }   // flip to left side
-            origin.x = min(max(origin.x, f.minX + 4), f.maxX - size.width - 4)
-            origin.y = min(max(origin.y, f.minY + 4), f.maxY - size.height - 4)
-        }
         visible = true
-        panel.setFrameOrigin(origin)
+        panel.setFrameOrigin(Self.origin(for: size, near: caret))
         panel.alphaValue = 0
         panel.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { $0.duration = 0.12; panel.animator().alphaValue = 1 }
@@ -231,7 +305,19 @@ final class Overlay {
         }
     }
 
-    private func makePanel() -> NSPanel {
+    /// Places a panel of `size` beside the caret, kept on that caret's screen.
+    static func origin(for size: NSSize, near caret: NSRect) -> NSPoint {
+        var origin = NSPoint(x: caret.maxX + 10, y: caret.midY - size.height / 2)
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: caret.midX, y: caret.midY)) }) ?? NSScreen.main {
+            let f = screen.visibleFrame
+            if origin.x + size.width > f.maxX { origin.x = caret.minX - size.width - 10 }   // flip to left side
+            origin.x = min(max(origin.x, f.minX + 4), f.maxX - size.width - 4)
+            origin.y = min(max(origin.y, f.minY + 4), f.maxY - size.height - 4)
+        }
+        return origin
+    }
+
+    static func makePanel(size: NSSize) -> NSPanel {
         let p = NSPanel(contentRect: NSRect(origin: .zero, size: size),
                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.level = .statusBar
@@ -240,7 +326,6 @@ final class Overlay {
         p.hasShadow = true
         p.ignoresMouseEvents = true
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        p.contentView = NSHostingView(rootView: WaveformView().environmentObject(Voice.shared))
         return p
     }
 }
@@ -252,7 +337,7 @@ struct WaveformView: View {
     var body: some View {
         HStack(spacing: 8) {
             Circle()
-                .fill(voice.phase == .transcribing ? Color.secondary : Color.pink)
+                .fill(voice.phase == .transcribing ? Color.secondary : Color.purple)
                 .frame(width: 8, height: 8)
                 .opacity(pulse ? 0.35 : 1)
                 .animation(.easeInOut(duration: 0.6).repeatForever(), value: pulse)
@@ -265,7 +350,7 @@ struct WaveformView: View {
                 HStack(alignment: .center, spacing: 2.5) {
                     ForEach(voice.levels.indices, id: \.self) { i in
                         Capsule()
-                            .fill(Color.pink)
+                            .fill(Color.purple)
                             .frame(width: 3, height: 3 + voice.levels[i] * 18)
                     }
                 }
@@ -275,7 +360,7 @@ struct WaveformView: View {
         .padding(.horizontal, 12)
         .frame(width: 132, height: 34)
         .background(Capsule().fill(.ultraThickMaterial))
-        .overlay(Capsule().stroke(Color.pink.opacity(0.35), lineWidth: 1))
+        .overlay(Capsule().stroke(Color.purple.opacity(0.35), lineWidth: 1))
         .clipShape(Capsule())
     }
 }
