@@ -13,7 +13,7 @@ APP=dist/CopyPasta.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp .build/release/CopyPasta "$APP/Contents/MacOS/CopyPasta"
-cp Resources/CopyPasta.icns "$APP/Contents/Resources/"
+cp Resources/CopyPasta.icns Resources/MenuIcon*.png "$APP/Contents/Resources/"
 
 # sherpa-onnx runtime
 cp vendor/lib/libsherpa-onnx-c-api.dylib vendor/lib/libonnxruntime.dylib "$APP/Contents/Frameworks/"

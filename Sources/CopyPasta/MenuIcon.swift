@@ -1,9 +1,16 @@
 import AppKit
 
-/// Menu bar version of the app logo: a rounded square with the "C" cut out.
-/// It is a template image, so macOS tints it for light and dark menu bars.
+/// Menu bar icon: the full-color app logo (Resources/MenuIcon*.png, 18 pt).
+/// Falls back to a drawn, single-color version when run outside the app bundle.
 enum MenuIcon {
-    static let image: NSImage = make(size: 18)
+    static let image: NSImage = {
+        if let img = Bundle.main.image(forResource: "MenuIcon") {
+            img.size = NSSize(width: 18, height: 18)
+            img.accessibilityDescription = "CopyPasta"
+            return img
+        }
+        return make(size: 18)
+    }()
 
     static func make(size: CGFloat) -> NSImage {
         let img = NSImage(size: NSSize(width: size, height: size), flipped: true) { _ in
