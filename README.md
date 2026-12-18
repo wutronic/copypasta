@@ -8,7 +8,9 @@ A small macOS menu bar app that does three things:
 
 <img src="docs/screenshot.png" alt="The CopyPasta menu bar popover: recent copies, snippets with shortcuts, and voice to text" width="320">
 
-No account, no telemetry. The only network connection is the one-time model download you start from the popover.
+No account, no telemetry. The app only connects to the internet for the speech model download you start from the popover.
+
+[Get CopyPasta release notes by email](https://lukasz-wieczorek.kit.com/bc7f6efd42) for new features and fixes.
 
 ## Requirements
 
@@ -57,6 +59,7 @@ Want to build without installing? Run `./install.sh --build-only`. The app lands
 | Dictate | Hold **⌥ Space**, talk, release |
 | Change the talk key | Click the shortcut next to **Hold to talk** and press new keys (or tap Right Control) |
 | Change language | Picker next to the talk shortcut: English, Spanish, German, French |
+| Get release notes | Click **Email updates** in the footer, sign up in your browser and confirm by email |
 
 Notes:
 
@@ -81,6 +84,7 @@ Notes:
 - Skips anything a password manager marks as concealed or temporary (the [nspasteboard.org](http://nspasteboard.org) convention, used by 1Password and others).
 - Marks its own auto-paste clipboard writes as temporary, so other clipboard managers do not record your snippets or dictation.
 - Connects to the network only when you click **Download** for the speech model (GitHub, pinned release, SHA-256 checked). Speech recognition runs locally.
+- **Email updates** opens an optional signup page in your browser. Kit handles the email address you enter there. CopyPasta sends no clipboard content, snippets or audio to the page.
 - Only listens while you hold the talk key.
 
 **What you should know**

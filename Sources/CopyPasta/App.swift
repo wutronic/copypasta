@@ -173,6 +173,12 @@ struct ContentView: View {
                         catch { launchAtLogin = SMAppService.mainApp.status == .enabled }
                     }
                 Spacer()
+                Link(destination: URL(string: "https://lukasz-wieczorek.kit.com/bc7f6efd42")!) {
+                    Label("Email updates", systemImage: "envelope")
+                }
+                .font(.caption)
+                .help("Sign up for CopyPasta release notes in your browser")
+                Spacer()
                 Button("Quit") { NSApp.terminate(nil) }.controlSize(.small)
             }
         }
