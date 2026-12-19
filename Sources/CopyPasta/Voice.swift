@@ -16,7 +16,11 @@ final class Voice: ObservableObject {
     @Published var downloadError: String?
 
     @Published var shortcut: Shortcut? {
-        didSet { save(); registerHotKey() }
+        didSet {
+            guard !Store.demo else { return }
+            save()
+            registerHotKey()
+        }
     }
     @Published var language: String {
         didSet { UserDefaults.standard.set(language, forKey: "voiceLanguage"); loadModel() }
@@ -36,6 +40,11 @@ final class Voice: ObservableObject {
     private var download: ModelDownload?
 
     private init() {
+        if Store.demo {
+            language = "en"
+            shortcut = Self.defaultShortcut
+            return
+        }
         let d = UserDefaults.standard
         language = d.string(forKey: "voiceLanguage") ?? "en"
         if let data = d.data(forKey: "voiceShortcut") {
@@ -188,8 +197,8 @@ enum Toast {
     private static var panel: NSPanel?
     private static var token = 0
 
-    static func show(_ message: String) {
-        let view = NSHostingView(rootView: ToastView(message: message))
+    static func show(_ message: String, success: Bool = false) {
+        let view = NSHostingView(rootView: ToastView(message: message, success: success))
         let size = view.fittingSize
         let panel = self.panel ?? Overlay.makePanel(size: size)
         self.panel = panel
@@ -199,7 +208,7 @@ enum Toast {
         panel.orderFrontRegardless()
         token += 1
         let mine = token
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + (success ? 1.5 : 4)) {
             guard mine == token else { return }   // a newer message replaced this one
             panel.orderOut(nil)
         }
@@ -208,15 +217,17 @@ enum Toast {
 
 struct ToastView: View {
     let message: String
+    let success: Bool
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            Image(systemName: success ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(success ? PanelStyle.success : PanelStyle.orange)
             Text(message).font(.caption).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
-        .frame(width: 260, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(.ultraThickMaterial))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.orange.opacity(0.4), lineWidth: 1))
+        .frame(width: success ? nil : 260, alignment: .leading)
+        .background(PanelStyle.surface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(PanelStyle.hairline))
     }
 }
 
@@ -279,12 +290,12 @@ enum Caret {
 final class Overlay {
     private var panel: NSPanel?
     private var visible = false
-    private let size = NSSize(width: 132, height: 34)
+    private let size = NSSize(width: 146, height: 38)
 
     func show(near caret: NSRect) {
         let panel = self.panel ?? {
             let p = Self.makePanel(size: size)
-            p.contentView = NSHostingView(rootView: WaveformView().environmentObject(Voice.shared))
+            p.contentView = NSHostingView(rootView: WaveformView(size: size).environmentObject(Voice.shared))
             return p
         }()
         self.panel = panel
@@ -330,37 +341,46 @@ final class Overlay {
     }
 }
 
-struct WaveformView: View {
-    @EnvironmentObject var voice: Voice
-    @State private var pulse = false
+struct VoiceMeter: View {
+    let levels: [CGFloat]
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(voice.phase == .transcribing ? Color.secondary : Color.purple)
-                .frame(width: 8, height: 8)
-                .opacity(pulse ? 0.35 : 1)
-                .animation(.easeInOut(duration: 0.6).repeatForever(), value: pulse)
-                .onAppear { pulse = true }
-
-            if voice.phase == .transcribing {
-                ProgressView().controlSize(.small).scaleEffect(0.7)
-                Text("Transcribing").font(.caption2).foregroundStyle(.secondary)
-            } else {
-                HStack(alignment: .center, spacing: 2.5) {
-                    ForEach(voice.levels.indices, id: \.self) { i in
-                        Capsule()
-                            .fill(Color.purple)
-                            .frame(width: 3, height: 3 + voice.levels[i] * 18)
-                    }
-                }
-                .animation(.easeOut(duration: 0.08), value: voice.levels)
+        HStack(spacing: 2) {
+            ForEach(levels.indices, id: \.self) { index in
+                Capsule()
+                    .fill(index < levels.count - 4 ? PanelStyle.violet : PanelStyle.orange)
+                    .frame(width: 3, height: 3 + levels[index] * 17)
             }
         }
-        .padding(.horizontal, 12)
-        .frame(width: 132, height: 34)
-        .background(Capsule().fill(.ultraThickMaterial))
-        .overlay(Capsule().stroke(Color.purple.opacity(0.35), lineWidth: 1))
-        .clipShape(Capsule())
+        .frame(height: 20)
+        .animation(reduced ? nil : .easeOut(duration: 0.08), value: levels)
+        .accessibilityHidden(true)
+    }
+}
+
+struct WaveformView: View {
+    @EnvironmentObject var voice: Voice
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    let size: NSSize
+
+    var body: some View {
+        HStack(spacing: 9) {
+            if voice.phase == .transcribing {
+                ProgressView().controlSize(.small)
+                Text("Transcribing").font(.callout)
+            } else {
+                Image(systemName: "mic.fill").foregroundStyle(PanelStyle.orange)
+                if reduced {
+                    Text("Listening").font(.callout)
+                } else {
+                    VoiceMeter(levels: voice.levels)
+                }
+            }
+        }
+        .animation(PanelStyle.change(reduced), value: voice.phase)
+        .frame(width: size.width, height: size.height)
+        .background(PanelStyle.surface, in: Capsule())
+        .overlay(Capsule().strokeBorder(PanelStyle.hairline))
     }
 }

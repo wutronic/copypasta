@@ -6,11 +6,11 @@ A small macOS menu bar app that does three things:
 - **Snippets** – text you paste often, each with its own global shortcut.
 - **Voice to text** – hold a key, talk, release. Your words are typed where the cursor is. Runs fully on your Mac with the Canary 180M Flash speech model.
 
-<img src="docs/screenshot.png" alt="The CopyPasta menu bar popover: recent copies, snippets with shortcuts, and voice to text" width="320">
+<img src="docs/screenshot.png" alt="CopyPasta shows recent copies, saved snippets, keyboard shortcuts, and voice controls." width="376">
 
 No account, no telemetry. The app only connects to the internet for the speech model download you start from the popover.
 
-[Get CopyPasta release notes by email](https://lukasz-wieczorek.kit.com/bc7f6efd42) for new features and fixes.
+[Get CopyPasta release notes by email](https://premiumshit.com/#updates) for new features and fixes.
 
 ## Requirements
 
@@ -47,14 +47,17 @@ Want to build without installing? Run `./install.sh --build-only`. The app lands
 2. The popover shows a **Permissions** card until everything is allowed. Click **Open Settings** next to Accessibility and switch on **CopyPasta** (use **+** to add `/Applications/CopyPasta.app` if it is not listed). This lets the app paste for you and find your text cursor.
 3. Click **Allow** next to Microphone. macOS shows its own one-time confirmation; no other dialogs appear. The card disappears once both are on.
 4. Under **Voice to text**, click **Download 154 MB**. A progress bar shows inline; it takes under a minute on a fast connection. The model comes from the official sherpa-onnx release and is checked against a pinned SHA-256 checksum before it is unpacked. When it says **Ready**, voice works.
-5. Tick **Launch at login** if you want it always running.
+5. Turn on **Launch at login** if you want it always running.
 
 ## Use
 
 | What | How |
 | --- | --- |
-| Re-copy a recent item | Click it in **Recent copies** |
+| Re-copy a recent item | With CopyPasta open, click the item or press **⌘1**, **⌘2**, or **⌘3** by default. |
+| Use history with the panel closed | Under **Recent copies → In other apps**, choose **Copy** to use ⌘V later, **Paste** to insert the text immediately, or **Off** to keep shortcuts inside the panel. Occupied rows take over those keys across apps, including browser tab shortcuts. |
+| Customize history shortcuts | Click **Shortcuts** beside **Recent copies** to change a key, clear it with **×**, or choose **Reset to Defaults**. |
 | Add a snippet | **+** → type the text → **Record** a shortcut → **Save** |
+| Browse snippets | After six snippets, use the arrows next to **Snippets** to change pages. Shortcuts work on every page. |
 | Paste a snippet | Press its shortcut in any app |
 | Dictate | Hold **⌥ Space**, talk, release |
 | Change the talk key | Click the shortcut next to **Hold to talk** and press new keys (or tap Right Control) |
@@ -77,7 +80,7 @@ Notes:
 | Clipboard history (last 3) | App memory | No. Gone when you quit. |
 | Voice recordings | App memory | No. Dropped right after transcription. |
 | Snippets | `~/Library/Application Support/CopyPasta/snippets.json` | Yes, plain text, readable only by your user (`0600`) |
-| Talk shortcut, language | macOS preferences (`local.copypasta`) | Yes |
+| Talk shortcut, language, history shortcuts and mode | macOS preferences (`local.copypasta`) | Yes |
 
 **What the app does to protect you**
 
@@ -90,8 +93,8 @@ Notes:
 **What you should know**
 
 - Snippets are saved as plain text. Do not store passwords in them.
-- Apps that copy secrets without marking them (a terminal, a text editor) will show up in the 3-item history until pushed out or cleared. Use **Clear** or quit the app to wipe it.
-- Accessibility access is a powerful permission. This app uses it for two things only: sending ⌘V and reading the position of the text cursor. The source is short; read `Sources/CopyPasta/` to verify.
+- Apps that copy secrets without marking them (a terminal, a text editor) will show up in the 3-item history until pushed out or cleared. Click the trash icon beside **Recent copies** or quit the app to wipe it.
+- CopyPasta uses Accessibility to send ⌘V and find the text cursor. If you choose Right Control as your talk key, CopyPasta also uses Accessibility to detect when you press and release that key in other apps.
 - The build is signed locally. If you have exactly one "Apple Development" certificate it is used, otherwise the app is ad-hoc signed. With ad-hoc signing, macOS forgets the Accessibility permission each time you rebuild (see Troubleshooting).
 
 ## Troubleshooting
@@ -109,7 +112,7 @@ The error shows in red under **Voice to text**; click **Try again**. A checksum 
 Check Accessibility (above). Without it the text is only placed on your clipboard. Also check the Permissions card in the popover.
 
 **A shortcut does nothing.**
-Another app or macOS already owns that key combination. Pick a different one.
+For history, check that the row has text. With the panel closed, **In other apps** must be set to **Copy** or **Paste**. **Copy** changes the clipboard, so press ⌘V to see the result. **Paste** needs Accessibility. If another app or macOS already owns that key combination, pick a different one.
 
 **The waveform shows at the mouse, not the text cursor.**
 Some apps (many Electron and browser apps) do not report the cursor position. The overlay falls back to the field edge, then to the mouse.
@@ -158,6 +161,7 @@ The second command deletes your snippets and the speech model.
 | `Sources/CopyPasta/Transcriber.swift` | Speech model wrapper |
 | `Sources/CopyPasta/ModelDownload.swift` | In-app model download, checksum check, unpack |
 | `Sources/CopyPasta/App.swift`, `Settings.swift` | Menu bar popover UI |
+| `Sources/CopyPasta/PanelStyle.swift` | Shared controls, colors and motion |
 | `scripts/fetch-deps.sh` | Pinned, checksum-verified runtime download |
 | `build.sh` | Builds and signs `dist/CopyPasta.app` |
 

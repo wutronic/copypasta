@@ -4,21 +4,46 @@ import Carbon
 
 // MARK: - Models
 
+enum ShortcutOwner: Equatable {
+    case voice
+    case snippet(UUID)
+    case history(Int)
+}
+
+enum HistoryAction: String, CaseIterable {
+    case off, copy, paste
+
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .copy: "Copy"
+        case .paste: "Paste"
+        }
+    }
+}
+
 struct Shortcut: Codable, Equatable {
     var keyCode: UInt32
     var modifiers: UInt          // NSEvent.ModifierFlags raw value
     var key: String              // display character, e.g. "1" or "F5"
+    var character: String?       // underlying key equivalent for panel shortcuts, e.g. a space
+
+    func matches(_ other: Shortcut) -> Bool {
+        keyCode == other.keyCode && modifiers == other.modifiers
+    }
 
     var flags: NSEvent.ModifierFlags { NSEvent.ModifierFlags(rawValue: modifiers) }
 
-    var display: String {
+    var modifierSymbols: String {
         var s = ""
         if flags.contains(.control) { s += "⌃" }
         if flags.contains(.option) { s += "⌥" }
         if flags.contains(.shift) { s += "⇧" }
         if flags.contains(.command) { s += "⌘" }
-        return s + key
+        return s
     }
+
+    var display: String { modifierSymbols + key }
 
     var carbonModifiers: UInt32 {
         var m: UInt32 = 0
@@ -41,7 +66,36 @@ struct Snippet: Codable, Identifiable, Equatable {
 
 final class Store: ObservableObject {
     static let shared = Store()
-    static let maxHistory = 3
+    static let defaultHistoryShortcuts: [Shortcut?] = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3].enumerated().map { index, code in
+        let key = String(index + 1)
+        return Shortcut(keyCode: UInt32(code), modifiers: NSEvent.ModifierFlags.command.rawValue, key: key, character: key)
+    }
+    static let maxHistory = defaultHistoryShortcuts.count
+
+    @Published var historyShortcuts = defaultHistoryShortcuts {
+        didSet {
+            guard !Self.demo else { return }
+            updateHistoryHotKeys()
+            if historyShortcuts == Self.defaultHistoryShortcuts {
+                UserDefaults.standard.removeObject(forKey: "historyShortcuts")
+            } else if let data = try? JSONEncoder().encode(historyShortcuts) {
+                UserDefaults.standard.set(data, forKey: "historyShortcuts")
+            }
+        }
+    }
+
+    @Published var historyAction: HistoryAction = .off {
+        didSet {
+            guard !Self.demo else { return }
+            UserDefaults.standard.set(historyAction.rawValue, forKey: "historyAction")
+            updateHistoryHotKeys()
+        }
+    }
+
+    // The panel pins row order while open, so let it resolve the displayed item.
+    var historyPanelAction: ((Int) -> Void)? {
+        didSet { updateHistoryHotKeys() }
+    }
 
     /// Clipboard history. Memory only — never written to disk.
     @Published private(set) var history: [String] = []
@@ -53,6 +107,7 @@ final class Store: ObservableObject {
 
     private var lastChange = NSPasteboard.general.changeCount
     private var ownChanges = Set<Int>()
+    private var pendingRestore: (change: Int, items: [NSPasteboardItem])?
     private var timer: Timer?
 
     /// Pasteboard markers used by password managers & apps for sensitive / temporary data.
@@ -85,9 +140,19 @@ final class Store: ObservableObject {
             ]
             return
         }
+        let defaults = UserDefaults.standard
+        historyAction = defaults.string(forKey: "historyAction").flatMap(HistoryAction.init(rawValue:))
+            ?? (defaults.bool(forKey: "useHistoryInOtherApps") ? .copy : .off)
+        if let data = UserDefaults.standard.data(forKey: "historyShortcuts"),
+           let saved = try? JSONDecoder().decode([Shortcut?].self, from: data),
+           saved.count == Self.maxHistory {
+            historyShortcuts = saved
+        }
         load()
         registerHotKeys()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in self?.poll() }
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in self?.poll() }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 
     // MARK: Clipboard history
@@ -112,36 +177,42 @@ final class Store: ObservableObject {
     func remember(_ text: String) { push(text) }
 
     private func push(_ text: String) {
+        let previousCount = history.count
         history.removeAll { $0 == text }
         history.insert(text, at: 0)
         if history.count > Self.maxHistory {
             history.removeLast(history.count - Self.maxHistory)   // purge oldest
         }
+        if history.count != previousCount { updateHistoryHotKeys() }
     }
 
     func clearHistory() {
         history.removeAll()
+        updateHistoryHotKeys()
     }
 
     /// Put text on the clipboard (no paste).
-    func copy(_ text: String) {
-        write(text)
+    func copy(_ text: String) -> Bool {
+        guard write(text) else { return false }
         push(text)
+        return true
     }
 
     /// `transient`: the text is only on the clipboard for a moment (auto-paste), so tell
     /// other clipboard managers not to record it (nspasteboard.org convention).
-    private func write(_ text: String, transient: Bool = false) {
+    @discardableResult
+    private func write(_ text: String, transient: Bool = false) -> Bool {
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.setString(text, forType: .string)
+        guard pb.setString(text, forType: .string) else { return false }
         if transient { pb.setString("", forType: Self.transientType) }
         ownChanges.insert(pb.changeCount)
+        return true
     }
 
     private static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
 
-    // MARK: Paste snippet
+    // MARK: Paste into another app
 
     /// Pastes text into the frontmost app, then restores whatever was on the clipboard.
     func paste(_ text: String) {
@@ -151,20 +222,32 @@ final class Store: ObservableObject {
             return
         }
         let pb = NSPasteboard.general
-        let saved: [NSPasteboardItem] = (pb.pasteboardItems ?? []).map { item in
-            let copy = NSPasteboardItem()
-            for t in item.types { if let d = item.data(forType: t) { copy.setData(d, forType: t) } }
-            return copy
+        let saved: [NSPasteboardItem]
+        if let pendingRestore, pendingRestore.change == pb.changeCount {
+            // Several quick pastes share the original clipboard.
+            saved = pendingRestore.items
+        } else {
+            saved = (pb.pasteboardItems ?? []).map { item in
+                let copy = NSPasteboardItem()
+                for t in item.types { if let d = item.data(forType: t) { copy.setData(d, forType: t) } }
+                return copy
+            }
         }
-        write(text, transient: true)
+        guard write(text, transient: true) else {
+            Toast.show("Couldn’t copy this text. Try again.")
+            return
+        }
         let pasted = pb.changeCount
+        pendingRestore = (pasted, saved)
         sendCmdV()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, self.pendingRestore?.change == pasted else { return }
+            self.pendingRestore = nil
             // Something else was copied in the meantime: leave the clipboard alone.
             guard pb.changeCount == pasted else { return }
             pb.clearContents()
             if !saved.isEmpty { pb.writeObjects(saved) }
-            self?.ownChanges.insert(pb.changeCount)
+            self.ownChanges.insert(pb.changeCount)
         }
     }
 
@@ -193,10 +276,17 @@ final class Store: ObservableObject {
         snippets.removeAll { $0.id == snippet.id }
     }
 
-    /// Name of another snippet already using this shortcut, if any.
-    func conflict(for shortcut: Shortcut, excluding id: UUID?) -> String? {
-        if id != nil, Voice.shared.shortcut == shortcut { return "Hold to talk" }
-        return snippets.first { $0.id != id && $0.shortcut == shortcut }.map { $0.name.isEmpty ? $0.text.singleLine : $0.name }
+    func conflict(for shortcut: Shortcut, excluding owner: ShortcutOwner) -> String? {
+        for (index, saved) in historyShortcuts.enumerated() where owner != .history(index) {
+            if saved?.matches(shortcut) == true { return "Recent copy \(index + 1)" }
+        }
+        return globalConflict(for: shortcut, excluding: owner)
+    }
+
+    func globalConflict(for shortcut: Shortcut, excluding owner: ShortcutOwner) -> String? {
+        if owner != .voice, Voice.shared.shortcut?.matches(shortcut) == true { return "Hold to talk" }
+        return snippets.first { owner != .snippet($0.id) && $0.shortcut?.matches(shortcut) == true }
+            .map { $0.name.isEmpty ? $0.text.singleLine : $0.name }
     }
 
     private func load() {
@@ -210,6 +300,29 @@ final class Store: ObservableObject {
         let url = fileURL
         guard (try? data.write(to: url, options: .atomic)) != nil else { return }
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    private func updateHistoryHotKeys() {
+        guard !Self.demo else { return }
+        let count = historyPanelAction != nil || historyAction != .off ? history.count : 0
+        HotKeys.shared.setHistory(Array(historyShortcuts.prefix(count))) { [weak self] index in
+            guard let self else { return }
+            if let action = self.historyPanelAction {
+                action(index)
+                return
+            }
+            self.poll()
+            guard self.history.indices.contains(index) else { return }
+            // Reusing a shortcut shouldn't reshuffle the other numbered slots.
+            let text = self.history[index]
+            switch self.historyAction {
+            case .off: break
+            case .copy:
+                if self.write(text) { Toast.show("Copied", success: true) }
+            case .paste:
+                self.paste(text)
+            }
+        }
     }
 
     func registerHotKeys() {
@@ -237,14 +350,17 @@ enum Accessibility {
 final class HotKeys {
     static let shared = HotKeys()
     private static let voiceID: UInt32 = 9_999
+    private static let historyBaseID: UInt32 = 10_000
 
     private struct Action { let down: () -> Void; let up: (() -> Void)? }
 
-    private var refs: [EventHotKeyRef] = []
+    private var refs: [UInt32: EventHotKeyRef] = [:]
     private var actions: [UInt32: Action] = [:]
     private var handler: EventHandlerRef?
     private var snippets: [Snippet] = []
     private var snippetAction: ((Snippet) -> Void)?
+    private var historyShortcuts: [Shortcut?] = []
+    private var historyAction: ((Int) -> Void)?
     private var voice: (shortcut: Shortcut, down: () -> Void, up: () -> Void)?
     private var rightControlMonitor: RightControlMonitor?
     private var paused = false
@@ -273,6 +389,19 @@ final class HotKeys {
         rebuild()
     }
 
+    func setHistory(_ shortcuts: [Shortcut?], action: @escaping (Int) -> Void) {
+        historyAction = action
+        guard shortcuts != historyShortcuts else { return }
+        // Changing panel visibility must not interrupt a held voice shortcut.
+        for index in historyShortcuts.indices {
+            let id = Self.historyBaseID + UInt32(index)
+            if let ref = refs.removeValue(forKey: id) { UnregisterEventHotKey(ref) }
+            actions[id] = nil
+        }
+        historyShortcuts = shortcuts
+        if !paused { registerHistory() }
+    }
+
     func setVoice(_ shortcut: Shortcut?, down: @escaping () -> Void, up: @escaping () -> Void) {
         stopRightControlMonitor()
         voice = shortcut.map { ($0, down, up) }
@@ -294,13 +423,23 @@ final class HotKeys {
             guard let sc = s.shortcut, let act = snippetAction else { continue }
             add(sc, id: UInt32(i + 1), Action(down: { act(s) }, up: nil))
         }
-        guard let voice else { return }
-        if voice.shortcut.isRightControl {
-            if rightControlMonitor == nil {
-                rightControlMonitor = RightControlMonitor(down: voice.down, up: voice.up)
+        if let voice {
+            if voice.shortcut.isRightControl {
+                if rightControlMonitor == nil {
+                    rightControlMonitor = RightControlMonitor(down: voice.down, up: voice.up)
+                }
+            } else {
+                add(voice.shortcut, id: Self.voiceID, Action(down: voice.down, up: voice.up))
             }
-        } else {
-            add(voice.shortcut, id: Self.voiceID, Action(down: voice.down, up: voice.up))
+        }
+        registerHistory()
+    }
+
+    private func registerHistory() {
+        for (index, shortcut) in historyShortcuts.enumerated() {
+            guard let shortcut else { continue }
+            add(shortcut, id: Self.historyBaseID + UInt32(index),
+                Action(down: { [weak self] in self?.historyAction?(index) }, up: nil))
         }
     }
 
@@ -315,13 +454,13 @@ final class HotKeys {
                                          EventHotKeyID(signature: OSType(0x4350_5354), id: id),
                                          GetApplicationEventTarget(), 0, &ref)
         if status == noErr, let ref {
-            refs.append(ref)
+            refs[id] = ref
             actions[id] = action
         }
     }
 
     private func unregisterAll() {
-        refs.forEach { UnregisterEventHotKey($0) }
+        refs.values.forEach { UnregisterEventHotKey($0) }
         refs.removeAll()
         actions.removeAll()
     }

@@ -17,3 +17,10 @@ xcuserdata/
 snippets.json
 *.wav
 .env
+.env.*
+/docs/youtube/
+.vercel/
+*.p12
+*.p8
+*.key
+*.mobileprovision
